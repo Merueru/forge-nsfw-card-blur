@@ -98,73 +98,46 @@ const nsfwh = {
 		nsfwh.applyMarkedCards();
 	},
 
-	cardInViewport: (card) => {
-		const rect = card.getBoundingClientRect();
-		if(rect.width <= 0 || rect.height <= 0) return false;
-
-		let top = 0;
-		let left = 0;
-		let bottom = window.innerHeight || document.documentElement.clientHeight;
-		let right = window.innerWidth || document.documentElement.clientWidth;
-		const scroller = card.closest(".extra-network-cards");
-
-		if(scroller) {
-			const scrollerRect = scroller.getBoundingClientRect();
-			top = Math.max(top, scrollerRect.top);
-			left = Math.max(left, scrollerRect.left);
-			bottom = Math.min(bottom, scrollerRect.bottom);
-			right = Math.min(right, scrollerRect.right);
+	// Only marked cards need viewport tracking. CSS covers pending previews.
+	observeCardVisibility: (card, marked) => {
+		if(!marked) {
+			if(nsfwh.observedCards.delete(card)) nsfwh.viewportObserver.unobserve(card);
+			card.toggleAttribute("data-nsfw-card-visible", false);
+			return;
 		}
-
-		return rect.bottom > top && rect.top < bottom && rect.right > left && rect.left < right;
-	},
-
-	updateCardViewport: (card, visible = null) => {
-		const isVisible = visible === null ? nsfwh.cardInViewport(card) : visible;
-		card.toggleAttribute("data-nsfw-card-visible", isVisible);
-	},
-
-	getViewportObserver: () => {
-		if(!("IntersectionObserver" in window)) return null;
-		if(nsfwh.viewportObserver) return nsfwh.viewportObserver;
-
-		nsfwh.viewportObserver = new IntersectionObserver(entries => {
-			entries.forEach(entry => {
-				nsfwh.updateCardViewport(entry.target, entry.isIntersecting);
-			});
-		}, {
-			root: null,
-			rootMargin: "120px 0px",
-			threshold: 0.01,
-		});
-
-		return nsfwh.viewportObserver;
-	},
-
-	observeCardVisibility: (card) => {
-		nsfwh.updateCardViewport(card);
-
-		const observer = nsfwh.getViewportObserver();
-		if(observer && !nsfwh.observedCards.has(card)) {
-			observer.observe(card);
-			nsfwh.observedCards.add(card);
+		if(typeof IntersectionObserver === "undefined") {
+			card.toggleAttribute("data-nsfw-card-visible", true);
+			return;
 		}
+		if(nsfwh.observedCards.has(card)) return;
+		if(!nsfwh.viewportObserver) {
+			nsfwh.viewportObserver = new IntersectionObserver(entries => {
+				for(const entry of entries) {
+					if(nsfwh.observedCards.has(entry.target)) {
+						entry.target.toggleAttribute("data-nsfw-card-visible", entry.isIntersecting);
+					}
+				}
+			}, {rootMargin: "120px 0px"});
+		}
+		nsfwh.observedCards.add(card);
+		nsfwh.viewportObserver.observe(card);
 	},
 
 	refreshMarkers: async () => {
+		await nsfwh.loadMarkedCards();
 		nsfwh.applyMarkedCards();
-		if(!nsfwh.storageLoaded && await nsfwh.loadMarkedCards() !== null) {
-			nsfwh.applyMarkedCards();
-		}
 		nsfwh.enhanceMetadataEditors();
 	},
 
-	applyMarkedCards: () => {
-		gradioApp().querySelectorAll(".extra-network-pane .card[data-name]").forEach(card => {
-			const key = nsfwh.keyFromCard(card);
-			card.toggleAttribute("data-nsfw-card-blur", !nsfwh.storageLoaded || nsfwh.markedCards.has(key));
-			nsfwh.observeCardVisibility(card);
-		});
+	applyCard: (card) => {
+		const marked = !nsfwh.storageLoaded || nsfwh.markedCards.has(nsfwh.keyFromCard(card));
+		nsfwh.observeCardVisibility(card, marked && nsfwh.storageLoaded);
+		card.toggleAttribute("data-nsfw-checked", nsfwh.storageLoaded);
+		card.toggleAttribute("data-nsfw-card-blur", marked);
+	},
+
+	applyMarkedCards: (root = gradioApp()) => {
+		root.querySelectorAll(".extra-network-pane .card[data-name]").forEach(nsfwh.applyCard);
 	},
 
 	updateEditorToggle: (editor) => {
@@ -347,9 +320,31 @@ const nsfwh = {
 	},
 };
 
+function watchNSFWCards() {
+	const selector = ".extra-network-pane .card[data-name]";
+	const observer = new MutationObserver(records => {
+		if(!nsfwh.storageLoaded) return;
+		for(const record of records) {
+			if(record.type === "attributes") {
+				if(record.target.matches(selector)) nsfwh.applyCard(record.target);
+				continue;
+			}
+			for(const node of record.addedNodes) {
+				if(node.nodeType !== 1 || !node.isConnected) continue;
+				if(node.matches(selector)) nsfwh.applyCard(node);
+				else if(node.childElementCount && node.querySelector(".card[data-name]")) nsfwh.applyMarkedCards(node);
+			}
+		}
+	});
+	observer.observe(gradioApp(), {childList: true, subtree: true, attributeFilter: ["data-name"]});
+	nsfwh.refreshMarkers();
+}
+
+if(typeof onUiLoaded === "function") onUiLoaded(watchNSFWCards);
 onAfterUiUpdate(function() {
 	nsfwh.ensureControlButtons();
-	nsfwh.refreshMarkers();
+	nsfwh.enhanceMetadataEditors();
+	if(typeof onUiLoaded !== "function") nsfwh.refreshMarkers();
 });
 
 if(typeof onOptionsAvailable === "function") {
@@ -372,7 +367,5 @@ function initNSFWSettings() {
 
 	nsfwh.defaultOptSet = true;
 	
-	if(!nsfwh.attributesAdded) {
-		nsfwh.setAttributes();
-	}
+	nsfwh.setAttributes();
 }
