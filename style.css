@@ -1,3 +1,9 @@
+/* Cover new previews before the marker response and first observer callback. */
+.extra-networks:not([nsfw-setting="Show"]) .extra-network-pane .card[data-name]:not([data-nsfw-checked]) .preview,
+.extra-networks[nsfw-setting="Blur"] .extra-network-pane .card[data-nsfw-card-blur]:not([data-nsfw-card-visible]) .preview {
+    visibility: hidden !important;
+}
+
 .extra-network-pane .card > .nsfw-card-blurred-preview {
 	display: none !important;
 }
