@@ -3,6 +3,8 @@ const nsfwh = {
 	defaultOptSet: false,
 	attributesAdded: false,
 	storageLoaded: false,
+	retryTimer: null,
+	retryDelay: 1500,
 	storageLoadPromise: null,
 	markedCards: new Set(),
 	viewportObserver: null,
@@ -50,6 +52,7 @@ const nsfwh = {
 
 	loadMarkedCards: async () => {
 		if(nsfwh.storageLoaded) return Array.from(nsfwh.markedCards);
+		if(nsfwh.retryTimer !== null) return null;
 		if(nsfwh.storageLoadPromise) return nsfwh.storageLoadPromise;
 
 		nsfwh.storageLoadPromise = (async () => {
@@ -58,14 +61,19 @@ const nsfwh = {
 				const data = await response.json();
 				if(!response.ok || !data.ok) throw new Error(data.error || response.statusText);
 
-				nsfwh.markedCards = new Set(Array.isArray(data.marked) ? data.marked : []);
+				if(!Array.isArray(data.marked)) throw new Error("Invalid marked cards response");
+				nsfwh.markedCards = new Set(data.marked);
+				nsfwh.retryDelay = 1500;
 				nsfwh.storageLoaded = true;
 				return Array.from(nsfwh.markedCards);
 			} catch(error) {
 				console.warn("[NSFWCardBlur] Marked-card storage is unavailable", error);
-				nsfwh.markedCards = new Set();
-				nsfwh.storageLoaded = true;
-				return [];
+				nsfwh.retryTimer = setTimeout(() => {
+					nsfwh.retryTimer = null;
+					return nsfwh.refreshMarkers();
+				}, nsfwh.retryDelay);
+				nsfwh.retryDelay = Math.min(30000, nsfwh.retryDelay * 2);
+				return null;
 			} finally {
 				nsfwh.storageLoadPromise = null;
 			}
@@ -77,13 +85,7 @@ const nsfwh = {
 	setMarkedCard: async (key, marked) => {
 		if(!key || key === "::") return;
 
-		if(marked) {
-			nsfwh.markedCards.add(key);
-		} else {
-			nsfwh.markedCards.delete(key);
-		}
-
-		nsfwh.applyMarkedCards();
+		if(!nsfwh.storageLoaded) throw new Error("Please wait for marked cards to load.");
 
 		const response = await fetch(nsfwh.endpoints.marked, {
 			method: "POST",
@@ -149,10 +151,18 @@ const nsfwh = {
 		}
 	},
 
+	refreshMarkers: async () => {
+		nsfwh.applyMarkedCards();
+		if(!nsfwh.storageLoaded && await nsfwh.loadMarkedCards() !== null) {
+			nsfwh.applyMarkedCards();
+		}
+		nsfwh.enhanceMetadataEditors();
+	},
+
 	applyMarkedCards: () => {
 		gradioApp().querySelectorAll(".extra-network-pane .card[data-name]").forEach(card => {
 			const key = nsfwh.keyFromCard(card);
-			card.toggleAttribute("data-nsfw-card-blur", nsfwh.markedCards.has(key));
+			card.toggleAttribute("data-nsfw-card-blur", !nsfwh.storageLoaded || nsfwh.markedCards.has(key));
 			nsfwh.observeCardVisibility(card);
 		});
 	},
@@ -339,11 +349,7 @@ const nsfwh = {
 
 onAfterUiUpdate(function() {
 	nsfwh.ensureControlButtons();
-	nsfwh.enhanceMetadataEditors();
-	nsfwh.loadMarkedCards().then(() => {
-		nsfwh.applyMarkedCards();
-		nsfwh.enhanceMetadataEditors();
-	});
+	nsfwh.refreshMarkers();
 });
 
 if(typeof onOptionsAvailable === "function") {
